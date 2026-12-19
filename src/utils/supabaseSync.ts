@@ -40,7 +40,7 @@ export function saveSyncCode(code: string): void {
   }
 }
 
-/** Checks URL for ?sync=CODE, saves it, removes it from address bar, and returns it */
+/** Checks URL for ?sync=CODE, saves it, and returns it (keeps URL intact so iOS Add-to-Home-Screen preserves it) */
 export function consumeSyncCodeFromUrl(): string | null {
   try {
     const params = new URLSearchParams(window.location.search);
@@ -49,10 +49,6 @@ export function consumeSyncCodeFromUrl(): string | null {
     const clean = normalizeSyncCode(raw);
     if (clean.length < 8) return null;
     saveSyncCode(clean);
-    params.delete('sync');
-    const newQuery = params.toString();
-    const newUrl = `${window.location.pathname}${newQuery ? `?${newQuery}` : ''}${window.location.hash}`;
-    window.history.replaceState({}, '', newUrl);
     return clean;
   } catch {
     return null;

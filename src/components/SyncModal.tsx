@@ -153,8 +153,11 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         {/* Enter an existing code */}
         <form onSubmit={handleConnect} className="space-y-2">
           <label className="block text-xs font-extrabold text-[#5C5952]">
-            Tu as déjà un code sur un autre appareil ?
+            Relier à un autre appareil (entre le même code sur Mac et tel) :
           </label>
+          <p className="text-[11px] font-semibold text-[#7A776E] leading-snug">
+            Astuce iPhone : l’icône sur l’écran d’accueil a sa propre mémoire. Si le code affiché sur ton téléphone est différent de celui de ton Mac, colle-le ici une seule fois et tes deux appareils fusionneront instantanément !
+          </p>
           <div className="flex gap-2">
             <input
               type="text"

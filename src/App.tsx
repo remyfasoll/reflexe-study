@@ -71,18 +71,16 @@ export function App() {
     setSoundEnabled(stats.soundEnabled);
   }, [stats.soundEnabled]);
 
-  const schedulePush = useCallback(
-    (code: string, nextProgress: Record<string, ChapterProgress>, nextStats: PlayerStats) => {
+  const pushImmediate = useCallback(
+    async (code: string, nextProgress: Record<string, ChapterProgress>, nextStats: PlayerStats) => {
       if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
       setSyncStatus('syncing');
-      pushTimerRef.current = window.setTimeout(async () => {
-        try {
-          await pushProfile(code, nextProgress, nextStats);
-          setSyncStatus('synced');
-        } catch {
-          setSyncStatus('offline');
-        }
-      }, 450);
+      try {
+        await pushProfile(code, nextProgress, nextStats);
+        setSyncStatus('synced');
+      } catch {
+        setSyncStatus('offline');
+      }
     },
     []
   );
@@ -97,12 +95,23 @@ export function App() {
 
         if (remote) {
           const mergedProg = replaceLocal ? remote.progress : mergeProgress(localProg, remote.progress);
-          const mergedSt = replaceLocal ? { ...remote.stats, soundEnabled: localStats.soundEnabled } : mergeStats(localStats, remote.stats);
+          const mergedSt = replaceLocal
+            ? { ...remote.stats, soundEnabled: localStats.soundEnabled }
+            : mergeStats(localStats, remote.stats);
           saveAllProgress(mergedProg);
           savePlayerStats(mergedSt);
           setProgressMap(mergedProg);
           setStats(mergedSt);
-          await pushProfile(code, mergedProg, mergedSt);
+
+          // Push back only if merged differs from remote
+          if (
+            JSON.stringify(mergedProg) !== JSON.stringify(remote.progress) ||
+            mergedSt.xp !== remote.stats.xp ||
+            mergedSt.streak !== remote.stats.streak ||
+            mergedSt.bestStreak !== remote.stats.bestStreak
+          ) {
+            await pushProfile(code, mergedProg, mergedSt);
+          }
         } else {
           // First time this code is used: seed cloud with local progress
           await pushProfile(code, localProg, localStats);
@@ -116,14 +125,27 @@ export function App() {
     []
   );
 
-  // Auto-sync on mount & when returning to the app tab (e.g. switching from phone back to Mac)
+  // Auto-sync on mount, tab visibility resume (iOS PWA + Mac), reconnect, and gentle 15s poll
   useEffect(() => {
     syncWithCloud(syncCode).catch(() => {});
-    const onFocus = () => {
-      syncWithCloud(syncCode).catch(() => {});
+
+    const triggerSync = () => {
+      if (document.visibilityState === 'visible') {
+        syncWithCloud(syncCode).catch(() => {});
+      }
     };
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+
+    const interval = window.setInterval(triggerSync, 15000);
+    window.addEventListener('focus', triggerSync);
+    window.addEventListener('online', triggerSync);
+    document.addEventListener('visibilitychange', triggerSync);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', triggerSync);
+      window.removeEventListener('online', triggerSync);
+      document.removeEventListener('visibilitychange', triggerSync);
+    };
   }, [syncCode, syncWithCloud]);
 
   const handleSwitchSyncCode = async (newCode: string) => {
@@ -198,13 +220,14 @@ export function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleAnswer = (cardId: string, isCorrect: boolean) => {
-    setSessionResults((prev) => ({ ...prev, [cardId]: isCorrect }));
+  const handleAnswer = (cardId: string, isFirstTryCorrect: boolean) => {
+    setSessionResults((prev) => ({ ...prev, [cardId]: isFirstTryCorrect }));
+
+    const gained = isFirstTryCorrect ? 15 : 5;
+    setSessionXp((x) => x + gained);
 
     let nextStats = stats;
-    if (isCorrect) {
-      const gained = 15;
-      setSessionXp((x) => x + gained);
+    if (isFirstTryCorrect) {
       setCombo((c) => c + 1);
       const nextStreak = stats.streak + 1;
       nextStats = {
@@ -215,7 +238,7 @@ export function App() {
       };
     } else {
       setCombo(0);
-      nextStats = { ...stats, streak: 0 };
+      nextStats = { ...stats, xp: stats.xp + gained, streak: 0 };
     }
     savePlayerStats(nextStats);
     setStats(nextStats);
@@ -232,7 +255,7 @@ export function App() {
     const correctSet = new Set(prevProg.correctIds);
     const wrongSet = new Set(prevProg.wrongIds);
 
-    if (isCorrect) {
+    if (isFirstTryCorrect) {
       correctSet.add(cardId);
       wrongSet.delete(cardId);
     } else {
@@ -251,7 +274,7 @@ export function App() {
     saveChapterProgress(activeChapter.id, updated);
     const nextProgressMap = { ...progressMap, [activeChapter.id]: updated };
     setProgressMap(nextProgressMap);
-    schedulePush(syncCode, nextProgressMap, nextStats);
+    void pushImmediate(syncCode, nextProgressMap, nextStats);
   };
 
   const handleNext = () => {
@@ -285,7 +308,7 @@ export function App() {
     const nextProgressMap = { ...progressMap };
     delete nextProgressMap[chapterId];
     setProgressMap(nextProgressMap);
-    schedulePush(syncCode, nextProgressMap, stats);
+    void pushImmediate(syncCode, nextProgressMap, stats);
   };
 
   const correctInSession = Object.values(sessionResults).filter(Boolean).length;

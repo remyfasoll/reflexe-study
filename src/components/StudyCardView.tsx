@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Lightbulb,
   Film,
@@ -21,9 +21,19 @@ interface StudyCardViewProps {
   combo: number;
   cardIndex: number;
   totalCards: number;
-  onAnswer: (cardId: string, isCorrect: boolean) => void;
+  onAnswer: (cardId: string, isFirstTryCorrect: boolean) => void;
   onNext: () => void;
   onReviewScene?: () => void;
+}
+
+/** Fisher-Yates shuffle returning a new array */
+function shuffleChoices(choices: ChoiceOption[]): ChoiceOption[] {
+  const arr = [...choices];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
 }
 
 export const StudyCardView: React.FC<StudyCardViewProps> = ({
@@ -37,46 +47,59 @@ export const StudyCardView: React.FC<StudyCardViewProps> = ({
   onNext,
   onReviewScene,
 }) => {
-  const [selectedId, setSelectedId] = useState<ChoiceOption['id'] | null>(null);
+  // Fresh random order every time a new card is shown
+  const shuffledChoices = useMemo(() => shuffleChoices(card.choices), [card.id]);
+
+  const [eliminatedIds, setEliminatedIds] = useState<ChoiceOption['id'][]>([]);
+  const [lastPickedId, setLastPickedId] = useState<ChoiceOption['id'] | null>(null);
+  const [solved, setSolved] = useState<boolean>(false);
   const [helpOpen, setHelpOpen] = useState<boolean>(mode === 'apprentissage');
   const [hintOpen, setHintOpen] = useState<boolean>(false);
   const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
 
   // Reset cleanly on card change
   useEffect(() => {
-    setSelectedId(null);
+    setEliminatedIds([]);
+    setLastPickedId(null);
+    setSolved(false);
     setHelpOpen(mode === 'apprentissage');
     setHintOpen(false);
     setDetailsOpen(false);
   }, [card.id, mode]);
 
-  const isAnswered = selectedId !== null;
-  const selectedChoice = card.choices.find((c) => c.id === selectedId) ?? null;
+  const lastPicked = shuffledChoices.find((c) => c.id === lastPickedId) ?? null;
+  const hadMistake = eliminatedIds.length > 0;
 
   const handleSelect = (choice: ChoiceOption) => {
-    if (isAnswered) return;
-    setSelectedId(choice.id);
+    if (solved) return;
+    if (eliminatedIds.includes(choice.id)) return;
+
+    setLastPickedId(choice.id);
+
     if (choice.isCorrect) {
-      playCorrect(combo + 1);
-      setDetailsOpen(false); // Keep it light & celebratory when right!
+      setSolved(true);
+      const firstTry = eliminatedIds.length === 0;
+      playCorrect(firstTry ? combo + 1 : 1);
+      // Automatically show calculation details if they needed >1 try, keep clean if 1st try
+      setDetailsOpen(!firstTry);
+      onAnswer(card.id, firstTry);
     } else {
       playWrong();
-      setDetailsOpen(true); // Automatically show the crisp 2-3 step resolution when wrong
+      setEliminatedIds((prev) => [...prev, choice.id]);
     }
-    onAnswer(card.id, choice.isCorrect);
   };
 
-  // Keyboard shortcuts: 1-4 to pick choice, Enter for next, H to toggle formula
+  // Keyboard shortcuts: 1-4 to pick remaining choice, Enter for next (once solved), H to toggle formula
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
       }
-      if (!isAnswered) {
+      if (!solved) {
         const idx = ['1', '2', '3', '4'].indexOf(e.key);
-        if (idx !== -1 && card.choices[idx]) {
+        if (idx !== -1 && shuffledChoices[idx]) {
           e.preventDefault();
-          handleSelect(card.choices[idx]);
+          handleSelect(shuffledChoices[idx]);
           return;
         }
         if (e.key.toLowerCase() === 'h') {
@@ -92,17 +115,16 @@ export const StudyCardView: React.FC<StudyCardViewProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAnswered, card, onNext, combo]);
+  }, [solved, shuffledChoices, eliminatedIds, onNext, combo]);
 
-  // Use a chunky 2x2 grid when choices are short, otherwise 1-column for comfort
-  const useTwoCols = card.choices.every((c) => c.label.length <= 42);
+  const useTwoCols = shuffledChoices.every((c) => c.label.length <= 42);
 
   return (
     <>
-      {/* Main ultra-airy centered stage (padded bottom so drawer never covers choices) */}
+      {/* Main ultra-airy centered stage */}
       <div
         key={card.id}
-        className="w-full max-w-[660px] mx-auto px-4 pt-3 pb-44 space-y-6 animate-fade-slide"
+        className="w-full max-w-[660px] mx-auto px-4 pt-3 pb-48 space-y-6 animate-fade-slide"
       >
         {/* Tiny quiet top row: source + data chips + review story */}
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -143,13 +165,7 @@ export const StudyCardView: React.FC<StudyCardViewProps> = ({
         {/* Mascot + Big clear Question */}
         <div className="flex items-start gap-4">
           <img
-            src={
-              isAnswered
-                ? selectedChoice?.isCorrect
-                  ? './assets/mascot-happy.jpg'
-                  : './assets/mascot-think.jpg'
-                : './assets/mascot-think.jpg'
-            }
+            src={solved ? './assets/mascot-happy.jpg' : './assets/mascot-think.jpg'}
             alt="Fino"
             className="hidden sm:block h-20 w-20 shrink-0 rounded-2xl object-contain sticker-blend select-none -mt-1"
           />
@@ -165,7 +181,7 @@ export const StudyCardView: React.FC<StudyCardViewProps> = ({
           </div>
         </div>
 
-        {/* Clean Formula / Help card (open in Apprendre, quiet button in Défi) */}
+        {/* Clean Formula / Help card */}
         {helpOpen ? (
           <div className="rounded-2xl border-2 border-[#DCE8F8] bg-[#F4F9FF] px-5 py-4 space-y-2.5 animate-fade-slide">
             <div className="flex items-center justify-between">
@@ -173,7 +189,7 @@ export const StudyCardView: React.FC<StudyCardViewProps> = ({
                 <BookOpen className="h-3.5 w-3.5" />
                 La formule clé
               </span>
-              {!isAnswered && (
+              {!solved && (
                 <button
                   type="button"
                   onClick={() => {
@@ -209,7 +225,7 @@ export const StudyCardView: React.FC<StudyCardViewProps> = ({
               <RichText text={card.help.intuition} glossary={glossary} />
             </p>
 
-            {card.help.hint && !isAnswered && (
+            {card.help.hint && !solved && (
               <div>
                 <button
                   type="button"
@@ -231,7 +247,7 @@ export const StudyCardView: React.FC<StudyCardViewProps> = ({
             )}
           </div>
         ) : (
-          !isAnswered && (
+          !solved && (
             <div className="flex justify-start">
               <button
                 type="button"
@@ -248,22 +264,23 @@ export const StudyCardView: React.FC<StudyCardViewProps> = ({
           )
         )}
 
-        {/* Chunky Tactile 3D Duolingo Choice Buttons */}
+        {/* Chunky Tactile 3D Duolingo Choice Buttons (shuffled!) */}
         <div className={`grid gap-3 ${useTwoCols ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
-          {card.choices.map((choice, idx) => {
-            const isSelected = selectedId === choice.id;
-            const showCorrect = isAnswered && choice.isCorrect;
-            const showWrong = isAnswered && isSelected && !choice.isCorrect;
-            const isDimmed = isAnswered && !choice.isCorrect && !isSelected;
+          {shuffledChoices.map((choice, idx) => {
+            const isEliminated = eliminatedIds.includes(choice.id);
+            const isCorrectShown = solved && choice.isCorrect;
+            const isJustWrong = !solved && lastPickedId === choice.id && isEliminated;
+            const isDimmed = solved && !choice.isCorrect && !isEliminated;
 
             let btnStyle =
               'border-[#E5E3DC] bg-white text-[#2B2A27] shadow-[0_4px_0_#E5E3DC] hover:border-[#84D8FF] hover:bg-[#F0FAFF] active:translate-y-[3px] active:shadow-none cursor-pointer';
-            if (showCorrect) {
+            if (isCorrectShown) {
               btnStyle =
                 'border-[#58CC02] bg-[#EFFFDF] text-[#2D6A00] shadow-[0_4px_0_#58CC02]';
-            } else if (showWrong) {
-              btnStyle =
-                'border-[#FF4B4B] bg-[#FFF0F0] text-[#B42318] shadow-[0_4px_0_#FF4B4B] animate-shake';
+            } else if (isEliminated) {
+              btnStyle = `border-[#FFB8B8] bg-[#FFF5F5] text-[#B42318]/75 opacity-65 shadow-none line-through decoration-[#FF4B4B]/60 cursor-not-allowed ${
+                isJustWrong ? 'animate-shake' : ''
+              }`;
             } else if (isDimmed) {
               btnStyle = 'border-[#EFECE4] bg-[#FAF9F6] text-[#A39F95] opacity-55 shadow-none';
             }
@@ -272,20 +289,20 @@ export const StudyCardView: React.FC<StudyCardViewProps> = ({
               <button
                 key={choice.id}
                 type="button"
-                disabled={isAnswered}
+                disabled={solved || isEliminated}
                 onClick={() => handleSelect(choice)}
                 className={`group flex items-center gap-3.5 rounded-2xl border-2 px-4 py-4 text-left transition-all ${btnStyle}`}
               >
                 <span
                   className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-black ${
-                    showCorrect
+                    isCorrectShown
                       ? 'border-[#58CC02] bg-[#58CC02] text-white'
-                      : showWrong
+                      : isEliminated
                       ? 'border-[#FF4B4B] bg-[#FF4B4B] text-white'
                       : 'border-[#E5E3DC] bg-[#FAF9F6] text-[#8C887E] group-hover:border-[#1CB0F6] group-hover:text-[#1CB0F6]'
                   }`}
                 >
-                  {idx + 1}
+                  {isEliminated ? '✕' : idx + 1}
                 </span>
 
                 <span className="flex-1 text-[15px] font-bold leading-snug">
@@ -298,96 +315,115 @@ export const StudyCardView: React.FC<StudyCardViewProps> = ({
       </div>
 
       {/* ================================================================= */}
-      {/* DUOLINGO-STYLE SLIDE-UP BOTTOM FEEDBACK DRAWER                    */}
+      {/* SLIDE-UP BOTTOM FEEDBACK DRAWER                                   */}
+      {/* - Wrong try: stays on the card so user can pick another choice!   */}
+      {/* - Solved: celebrates + shows "Continuer" button!                  */}
       {/* ================================================================= */}
-      {isAnswered && selectedChoice && (
+      {lastPicked && (
         <div
+          key={`${lastPicked.id}-${solved ? 'ok' : 'retry'}`}
           className={`fixed inset-x-0 bottom-0 z-40 border-t-2 animate-slide-up-drawer ${
-            selectedChoice.isCorrect
+            solved
               ? 'border-[#B8EC90] bg-[#D7FFB8]'
               : 'border-[#FFB8B8] bg-[#FFDFE0]'
           }`}
         >
-          <div className="mx-auto max-w-[760px] px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              {/* Verdict + 1-line punchy feedback */}
+          <div className="mx-auto max-w-[760px] px-5 pt-4 pb-[max(1.1rem,env(safe-area-inset-bottom))] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Verdict + specific feedback */}
               <div className="flex items-start gap-3.5 flex-1 min-w-[240px]">
                 <div
-                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white shadow-xs ${
-                    selectedChoice.isCorrect ? 'text-[#58CC02]' : 'text-[#FF4B4B]'
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white shadow-xs ${
+                    solved ? 'text-[#58CC02]' : 'text-[#FF4B4B]'
                   }`}
                 >
-                  {selectedChoice.isCorrect ? (
-                    <CheckCircle2 className="h-7 w-7 stroke-[2.8]" />
+                  {solved ? (
+                    <CheckCircle2 className="h-6 w-6 stroke-[2.8]" />
                   ) : (
-                    <XCircle className="h-7 w-7 stroke-[2.8]" />
+                    <XCircle className="h-6 w-6 stroke-[2.8]" />
                   )}
                 </div>
 
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h3
-                      className={`text-lg font-black ${
-                        selectedChoice.isCorrect ? 'text-[#3E8E00]' : 'text-[#EA2B2B]'
+                      className={`text-base sm:text-lg font-black ${
+                        solved ? 'text-[#3E8E00]' : 'text-[#EA2B2B]'
                       }`}
                     >
-                      {selectedChoice.isCorrect
-                        ? combo >= 3
-                          ? `Incroyable ! Série ×${combo} 🔥`
-                          : 'Super !'
-                        : 'Presque !'}
+                      {solved
+                        ? !hadMistake
+                          ? combo >= 3
+                            ? `Incroyable ! Série ×${combo} 🔥`
+                            : 'Super !'
+                          : 'Bien rattrapé !'
+                        : 'Pas tout à fait — réessaie !'}
                     </h3>
-                    {selectedChoice.isCorrect && (
+                    {solved && (
                       <span className="rounded-lg bg-white/80 px-2 py-0.5 text-xs font-black text-[#1899D6]">
-                        +15 XP
+                        +{hadMistake ? 5 : 15} XP
                       </span>
                     )}
                   </div>
+
                   <p
                     className={`text-sm font-bold leading-snug mt-0.5 ${
-                      selectedChoice.isCorrect ? 'text-[#2D6A00]' : 'text-[#B42318]'
+                      solved ? 'text-[#2D6A00]' : 'text-[#B42318]'
                     }`}
                   >
-                    <RichText text={selectedChoice.feedback} glossary={glossary} />
+                    <RichText text={lastPicked.feedback} glossary={glossary} />
                   </p>
 
-                  {/* Toggle for full 3-step math details */}
-                  <button
-                    type="button"
-                    onClick={() => setDetailsOpen((p) => !p)}
-                    className={`mt-1.5 inline-flex items-center gap-1 text-xs font-extrabold underline underline-offset-2 ${
-                      selectedChoice.isCorrect ? 'text-[#3E8E00]' : 'text-[#B42318]'
-                    }`}
-                  >
-                    {detailsOpen ? 'Masquer le calcul' : 'Voir le calcul détaillé'}
-                    {detailsOpen ? (
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    )}
-                  </button>
+                  {solved ? (
+                    <button
+                      type="button"
+                      onClick={() => setDetailsOpen((p) => !p)}
+                      className="mt-1.5 inline-flex items-center gap-1 text-xs font-extrabold underline underline-offset-2 text-[#3E8E00]"
+                    >
+                      {detailsOpen ? 'Masquer le calcul' : 'Voir le calcul détaillé'}
+                      {detailsOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  ) : (
+                    <div className="mt-1.5 flex items-center gap-3 text-xs font-extrabold text-[#B42318]">
+                      <span>Choisis une autre réponse ci-dessus ↑</span>
+                      {!helpOpen && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playPop();
+                            setHelpOpen(true);
+                          }}
+                          className="rounded-lg bg-white/85 px-2.5 py-1 text-[#1899D6] hover:bg-white transition-colors"
+                        >
+                          💡 Voir la formule
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* Huge juicy 3D CONTINUER button */}
-              <button
-                type="button"
-                onClick={() => {
-                  playPop();
-                  onNext();
-                }}
-                className={`w-full sm:w-auto rounded-2xl px-8 py-3.5 text-sm font-black uppercase tracking-wider text-white transition-all active:translate-y-[3px] active:shadow-none ${
-                  selectedChoice.isCorrect
-                    ? 'bg-[#58CC02] shadow-[0_4px_0_#46A302] hover:bg-[#4DB800]'
-                    : 'bg-[#FF4B4B] shadow-[0_4px_0_#D93434] hover:bg-[#F03E3E]'
-                }`}
-              >
-                {cardIndex + 1 < totalCards ? 'Continuer' : 'Voir le bilan'}
-              </button>
+              {/* CONTINUER button appears once the right answer is found */}
+              {solved && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playPop();
+                    onNext();
+                  }}
+                  className="w-full sm:w-auto rounded-2xl bg-[#58CC02] px-8 py-3.5 text-sm font-black uppercase tracking-wider text-white shadow-[0_4px_0_#46A302] hover:bg-[#4DB800] active:translate-y-[3px] active:shadow-none transition-all"
+                >
+                  {cardIndex + 1 < totalCards ? 'Continuer' : 'Voir le bilan'}
+                </button>
+              )}
             </div>
 
             {/* Expandable compact step-by-step resolution + Réflexe */}
-            {detailsOpen && (
+            {solved && detailsOpen && (
               <div className="rounded-2xl bg-white/90 border border-black/10 p-4 space-y-2.5 animate-fade-slide max-h-[34vh] overflow-y-auto">
                 <ol className="space-y-1.5 text-[13.5px] font-semibold text-[#2B2A27]">
                   {card.explanation.steps.map((step, i) => (
